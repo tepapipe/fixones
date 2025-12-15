@@ -1327,27 +1327,143 @@ async function saveReview(bookingId) {
 // Expose globally for inline onclick attributes
 window.saveReview = saveReview;
 
-// Safe renderWarningPanel: minimal UI so dashboard won't crash if original impl is missing
-async function renderWarningPanel(user) {
-  const container = document.getElementById('customerWarningPanel') || document.getElementById('customerHeader');
+// Render warning panel with progress indicator towards ban (5 warnings = ban)
+async function renderWarningPanel() {
+  const container = document.getElementById('warningPanel');
   if (!container) return;
+  
   try {
-    if (user?.isBanned) {
-      container.insertAdjacentHTML('afterbegin',
-        `<div class="alert alert-danger" style="margin-bottom:0.75rem;">Account flagged: your access is restricted. Contact support.</div>`);
+    // Get current user
+    const user = await getCurrentUser();
+    if (!user) {
+      container.style.display = 'none';
       return;
     }
-    const warnings = user?.warnings || user?.warningCount || 0;
-    if (warnings && warnings > 0) {
-      container.insertAdjacentHTML('afterbegin',
-        `<div class="alert alert-warning" style="margin-bottom:0.75rem;">You have ${warnings} warning(s). Please check your messages.</div>`);
+
+    // Get user's bookings to count no-shows and late cancellations
+    const bookings = await getUserBookings();
+    const noShowCount = bookings.filter(b => b.status === 'noShow' || b.status === 'no-show' || b.noShow === true).length;
+    const lateCancelCount = bookings.filter(b => {
+      if (!['cancelled', 'cancelledByCustomer'].includes(b.status)) return false;
+      // Check if cancelled within 24 hours of appointment
+      if (b.cancelledAt && b.date && b.time) {
+        const appointmentTime = new Date(b.date + ' ' + b.time).getTime();
+        const cancelTime = b.cancelledAt;
+        const hoursBeforeAppointment = (appointmentTime - cancelTime) / (1000 * 60 * 60);
+        return hoursBeforeAppointment < 24 && hoursBeforeAppointment >= 0;
+      }
+      return false;
+    }).length;
+    
+    // Total warnings = no-shows + late cancellations (or use user.warnings if stored)
+    const totalWarnings = user.warnings || user.warningCount || (noShowCount + lateCancelCount);
+    const maxWarnings = 5;
+    const isBanned = user.isBanned || totalWarnings >= maxWarnings;
+    
+    // Generate warning circles (5 circles)
+    const generateWarningCircles = (count, max) => {
+      let circles = '';
+      for (let i = 1; i <= max; i++) {
+        const isFilled = i <= count;
+        const color = i <= 2 ? '#f9a825' : i <= 4 ? '#e65100' : '#c62828';
+        circles += `<div style="width: 24px; height: 24px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 0.7rem; font-weight: 700; ${isFilled ? `background: ${color}; color: white;` : 'background: var(--gray-200); color: var(--gray-400);'}">${i}</div>`;
+      }
+      return circles;
+    };
+    
+    // If banned
+    if (isBanned) {
+      container.style.display = 'block';
+      container.innerHTML = `
+        <div style="background: #ffebee; border-radius: 0.75rem; padding: 1rem; border: 1px solid #ffcdd2;">
+          <div style="text-align: center; margin-bottom: 1rem;">
+            <span style="font-size: 2.5rem;">🚫</span>
+            <h4 style="margin: 0.5rem 0 0.25rem 0; color: #c62828; font-size: 1.1rem;">Account Restricted</h4>
+            <p style="color: #b71c1c; font-size: 0.85rem; margin: 0;">5/5 Warnings Reached</p>
+          </div>
+          
+          <div style="display: flex; justify-content: center; gap: 0.5rem; margin-bottom: 1rem;">
+            ${generateWarningCircles(5, 5)}
+          </div>
+          
+          <div style="background: white; border-radius: 0.5rem; padding: 0.75rem; margin-bottom: 1rem;">
+            <p style="color: var(--gray-700); font-size: 0.85rem; margin: 0 0 0.5rem 0; font-weight: 600;">How to Restore Access:</p>
+            <ol style="color: var(--gray-600); font-size: 0.8rem; margin: 0; padding-left: 1.25rem;">
+              <li style="margin-bottom: 0.25rem;">Pay the ₱500 uplift fee via GCash/Bank Transfer</li>
+              <li style="margin-bottom: 0.25rem;">Click "Request Uplift" below</li>
+              <li style="margin-bottom: 0.25rem;">Upload your proof of payment</li>
+              <li>Wait for admin approval (1-2 business days)</li>
+            </ol>
+          </div>
+          
+          <button class="btn" onclick="document.getElementById('upliftModal').style.display='flex'" 
+            style="width: 100%; background: #c62828; color: white; border: none; padding: 0.75rem; font-weight: 600;">
+            📤 Request Uplift (₱500)
+          </button>
+        </div>
+      `;
       return;
     }
-    // no warnings — remove any previous panel (non-destructive)
-    const existing = container.querySelector('.alert');
-    if (existing) existing.remove();
+    
+    // If has warnings but not banned yet
+    if (totalWarnings > 0) {
+      container.style.display = 'block';
+      const warningsLeft = maxWarnings - totalWarnings;
+      const bgColor = totalWarnings >= 4 ? '#ffebee' : totalWarnings >= 3 ? '#fff3e0' : '#fffde7';
+      const borderColor = totalWarnings >= 4 ? '#ffcdd2' : totalWarnings >= 3 ? '#ffe0b2' : '#fff9c4';
+      const textColor = totalWarnings >= 4 ? '#c62828' : totalWarnings >= 3 ? '#e65100' : '#f57f17';
+      
+      container.innerHTML = `
+        <div style="background: ${bgColor}; border-radius: 0.75rem; padding: 1rem; border: 1px solid ${borderColor};">
+          <div style="text-align: center; margin-bottom: 0.75rem;">
+            <span style="font-size: 2rem;">${totalWarnings >= 4 ? '😰' : totalWarnings >= 3 ? '😟' : '⚠️'}</span>
+            <h4 style="margin: 0.25rem 0; color: ${textColor}; font-size: 1rem;">Warning Status</h4>
+            <p style="color: ${textColor}; font-size: 1.5rem; font-weight: 700; margin: 0;">${totalWarnings}/${maxWarnings}</p>
+          </div>
+          
+          <div style="display: flex; justify-content: center; gap: 0.5rem; margin-bottom: 0.75rem;">
+            ${generateWarningCircles(totalWarnings, maxWarnings)}
+          </div>
+          
+          <p style="text-align: center; color: var(--gray-600); font-size: 0.8rem; margin: 0;">
+            ${totalWarnings >= 4 
+              ? '⚠️ <strong style="color: #c62828;">Last warning!</strong> One more and your account will be restricted.' 
+              : `${warningsLeft} more warning${warningsLeft > 1 ? 's' : ''} before account restriction`}
+          </p>
+          
+          <div style="background: white; border-radius: 0.5rem; padding: 0.5rem; margin-top: 0.75rem;">
+            <p style="color: var(--gray-500); font-size: 0.75rem; margin: 0; text-align: center;">
+              💡 Warnings are given for no-shows and late cancellations (within 24hrs)
+            </p>
+          </div>
+        </div>
+      `;
+      return;
+    }
+    
+    // No warnings - show good standing
+    container.style.display = 'block';
+    container.innerHTML = `
+      <div style="background: #e8f5e9; border-radius: 0.75rem; padding: 1rem; border: 1px solid #c8e6c9;">
+        <div style="text-align: center;">
+          <span style="font-size: 2rem;">✨</span>
+          <h4 style="margin: 0.25rem 0; color: #2e7d32; font-size: 1rem;">Good Standing</h4>
+          <p style="color: #388e3c; font-size: 1.5rem; font-weight: 700; margin: 0;">0/${maxWarnings}</p>
+        </div>
+        
+        <div style="display: flex; justify-content: center; gap: 0.5rem; margin: 0.75rem 0;">
+          ${generateWarningCircles(0, maxWarnings)}
+        </div>
+        
+        <p style="text-align: center; color: #1b5e20; font-size: 0.8rem; margin: 0;">
+          🎉 No warnings! Keep up the good attendance.
+        </p>
+      </div>
+    `;
+    
   } catch (e) {
     console.warn('renderWarningPanel failed:', e);
+    container.style.display = 'none';
   }
 }
 window.renderWarningPanel = renderWarningPanel;
