@@ -1,4 +1,4 @@
-﻿/* ============================================
+/* ============================================
    BestBuddies Pet Grooming - Main Utilities
    ============================================ */
 
@@ -1026,8 +1026,14 @@ async function getPublicReviewEntries(limit = 8) {
     return [];
   }
 
+  // Filter bookings that have before/after images AND are marked as public by customer
+  // OR are featured by admin (isFeatured)
   const entries = bookings
-    .filter(booking => booking.beforeImage && booking.afterImage)
+    .filter(booking => {
+      const hasImages = booking.beforeImage && booking.afterImage;
+      const isPublic = booking.isPublicGallery === true || booking.isFeatured === true;
+      return hasImages && isPublic;
+    })
     .map(booking => {
       // Build service description from package and single services
       let serviceDescription = booking.packageName || 'Custom Service';
